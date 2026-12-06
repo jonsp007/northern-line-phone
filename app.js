@@ -399,7 +399,7 @@ function tick() {
 async function start() {
   tick(); setInterval(tick, 1000);
   setupControls();
-  layout = await (await fetch("layout.json")).json();
+  layout = await (await fetch("layout.json", {cache: "no-cache"})).json();
   Trains.setLayout(layout);
   await drawMap();
   render();
