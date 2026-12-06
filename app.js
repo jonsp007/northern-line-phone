@@ -1,0 +1,415 @@
+// Northern line live map for phones. Talks to TfL directly, so it works
+// anywhere with signal and doesn't need the Raspberry Pi.
+"use strict";
+const NS = "http://www.w3.org/2000/svg";
+const TFL = "https://api.tfl.gov.uk";
+const ARRIVALS_EVERY = 20;   // seconds between asking TfL for trains
+const STATUS_EVERY = 60;     // seconds between asking TfL for line status
+const DRAW_EVERY = 5;        // trains glide between TfL updates
+const STALE_SECONDS = 240;   // hide trains after 4 minutes without fresh data
+const FIRST_TRAIN = "05:30", FIRST_TRAIN_SUNDAY = "07:00";
+
+const params = new URLSearchParams(location.search);
+const store = {
+  get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} },
+};
+const settings = {
+  key: store.get("tflKey", ""),
+  demo: params.get("demo") === "1" || store.get("demo", "0") === "1",
+  station: params.get("station") || store.get("boardStation", "Kentish Town"),
+  direction: params.get("direction") || store.get("boardDirection", "south"),
+};
+const sim = settings.demo ? params.get("sim") : null;   // ?sim=closed|stale|disruption, demo only
+
+let layout = null;
+const stations = {};
+const data = {arrivals: [], fetchedAt: 0, status: null, disruptions: [], error: null};
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function html(tag, attrs, parent, text) {
+  const e = document.createElement(tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+// ---- Drawing the map ------------------------------------------------------
+
+// National Rail "Double Arrow" (outline from Simple Icons, CC0), in rail red.
+const NR_PATH = "M6.195 6.158l6.076 2.794H2.835v1.884h9.499l-4.616 2.246H2.835v1.868h4.883" +
+  "l5.778 2.795h4.333l-6.092-2.795h9.469v-1.868h-9.453l4.616-2.246h4.837V8.952h-4.868" +
+  "l-5.777-2.794H6.195Z";
+
+// Width of the coloured line tags (and National Rail symbol) after a name.
+function tagsWidth(conn) {
+  const lines = conn.filter(l => l !== "nr");
+  const cols = lines.length > 2 ? Math.ceil(lines.length / 2) : lines.length;
+  return (cols ? 5 + cols * 9 : 0) + (conn.includes("nr") ? 18 : 0);
+}
+function drawTags(g, conn, x0) {
+  let x = x0;
+  const lines = conn.filter(l => l !== "nr");
+  const stack = lines.length > 2;
+  if (lines.length) x += 5;
+  lines.forEach((line, i) => {
+    const row = stack ? i % 2 : 0;
+    el("rect", {x, y: stack ? -10 + row * 5.5 : -6.5, width: 8, height: 4.5, fill: layout.lineColours[line]}, g);
+    if (!stack || row === 1 || i === lines.length - 1) x += 9;
+  });
+  if (conn.includes("nr")) {
+    const n = el("g", {transform: `translate(${x + 9},-4.6) scale(0.9) translate(-11.98,-11.95)`}, g);
+    el("path", {class: "nr", d: NR_PATH}, n);
+  }
+}
+
+async function drawMap() {
+  try { await document.fonts.load('13px "Metropolitan Line"'); } catch (e) {}
+  const svg = document.getElementById("map");
+  svg.setAttribute("viewBox", `0 0 ${layout.width} ${layout.height}`);
+  const tracks = el("g", {}, svg), ticks = el("g", {}, svg), labels = el("g", {}, svg);
+  el("g", {id: "here"}, svg);
+  el("g", {id: "trains"}, svg);
+  const taps = el("g", {}, svg);
+  layout.stations.forEach(s => stations[s.key] = s);
+  layout.edges.forEach(e => el("path", {d: e.d, class: "track"}, tracks));
+  layout.links.forEach(([a, b]) => {
+    const p = stations[a], q = stations[b];
+    el("line", {x1: p.x, y1: p.y, x2: q.x, y2: q.y, stroke: "var(--ink)", "stroke-width": 10}, ticks);
+  });
+
+  layout.stations.forEach(s => {
+    const right = s.label !== "left";
+    if (s.interchange) el("circle", {cx: s.x, cy: s.y, r: 5.8, class: "ichange"}, ticks);
+    else if (s.terminus) el("line", {x1: s.x - 8, y1: s.y, x2: s.x + 8, y2: s.y, class: "tick"}, ticks);
+    else el("line", {x1: s.x, y1: s.y, x2: s.x + (right ? 8 : -8), y2: s.y, class: "tick"}, ticks);
+    if (s.label === "none") return;
+
+    // Names read across. On the left, the line tags sit between the name and the line.
+    const gap = 20;
+    const conn = s.connections || [];
+    const g = el("g", {}, labels);
+    const t = el("text", {class: "label", y: 4.5, "data-name": s.name}, g);
+    t.textContent = s.short || s.name;
+    const w = t.getComputedTextLength();
+    const tw = tagsWidth(conn);
+    if (right) {
+      g.setAttribute("transform", `translate(${s.x + gap},${s.y})`);
+      drawTags(g, conn, w);
+    } else {
+      g.setAttribute("transform", `translate(${s.x - gap - tw - w},${s.y})`);
+      drawTags(g, conn, w);
+    }
+    // A generous invisible box, so a station is easy to tap.
+    const x0 = right ? s.x - 10 : s.x - gap - tw - w - 4;
+    const r = el("rect", {class: "tap", x: x0, y: s.y - 12, width: w + tw + gap + 14, height: 24}, taps);
+    r.addEventListener("click", () => pickStation(s.name));
+  });
+  markBoardStation();
+}
+
+// ---- Trains -----------------------------------------------------------------
+
+const DEST = {
+  "high barnet":    {colour: "#35c3ff", name: "High Barnet"},
+  "edgware":        {colour: "#ff6fae", name: "Edgware"},
+  "mill hill east": {colour: "#b28cff", name: "Mill Hill East"},
+  "morden":         {colour: "#ffb000", name: "Morden"},
+  "battersea":      {colour: "#4fdc84", name: "Battersea"},
+  "kennington":     {colour: "#ff7043", name: "Kennington"},
+};
+const EXTRA_COLOURS = ["#ffe14d", "#f0f0f0", "#ff8a8a", "#a8f0ff"];
+const MAIN_ROUTES = [
+  ["high barnet", "bank"], ["high barnet", "cx"], ["edgware", "bank"], ["edgware", "cx"],
+  ["mill hill east", "cx"], ["morden", "bank"], ["morden", "cx"], ["battersea", "cx"], ["kennington", "cx"],
+];
+const ARROW = "M8,0 L-7,-6.5 L-3.5,0 L-7,6.5 Z";
+
+function destInfo(t) {
+  if (DEST[t.terminus]) return DEST[t.terminus];
+  const name = (t.destination || "Other").replace(" Underground Station", "");
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return {colour: EXTRA_COLOURS[h % EXTRA_COLOURS.length], name};
+}
+
+function arrow(parent, colour, hollow, rotate) {
+  const tf = `rotate(${rotate})`;
+  const p = el("path", {d: ARROW, transform: tf}, parent);
+  p.style.fill = colour;
+  if (hollow) el("path", {d: ARROW, class: "hole", transform: tf + " translate(-1.8,0) scale(0.36)"}, parent);
+}
+
+const drawn = {};
+function drawTrains(list, stale) {
+  const layer = document.getElementById("trains");
+  layer.classList.toggle("stale", stale);
+  const seen = new Set();
+  list.forEach(t => {
+    seen.add(t.id);
+    const look = destInfo(t).colour + (t.via === "cx" ? "o" : "") + t.dir;
+    // Northbound trains run just left of the line, southbound just right.
+    const x = t.x + (t.dir === "north" ? -9 : 9);
+    let g = drawn[t.id];
+    if (g && g.dataset.look !== look) { g.remove(); g = null; }
+    if (!g) {
+      g = el("g", {class: "train"});
+      g.dataset.look = look;
+      arrow(g, destInfo(t).colour, t.via === "cx", t.dir === "north" ? -90 : 90);
+      g.style.transform = `translate(${x}px,${t.y}px)`;
+      layer.appendChild(g);
+      drawn[t.id] = g;
+    }
+    g.style.transform = `translate(${x}px,${t.y}px)`;
+  });
+  for (const id in drawn) if (!seen.has(id)) { drawn[id].remove(); delete drawn[id]; }
+}
+
+let keyId = null;
+function drawKey(list) {
+  const groups = new Map();
+  const add = (k, info, via) => {
+    if (!groups.has(info.name)) groups.set(info.name, {info, vias: []});
+    const g = groups.get(info.name);
+    if (!g.vias.includes(via)) g.vias.push(via);
+  };
+  MAIN_ROUTES.forEach(([k, via]) => add(k, DEST[k], via));
+  list.forEach(t => add(t.terminus, destInfo(t), t.via));
+  const id = JSON.stringify([...groups.values()].map(g => [g.info.name, g.vias]));
+  if (id === keyId) return;
+  keyId = id;
+  const key = document.getElementById("key");
+  key.innerHTML = "";
+  groups.forEach(({info, vias}) => {
+    html("span", {class: "dest"}, key, "To " + info.name);
+    const v = html("span", {class: "vias"}, key);
+    vias.forEach(via => {
+      const s = html("span", {}, v);
+      const svg = el("svg", {width: 18, height: 18, viewBox: "-9 -9 18 18"}, s);
+      svg.classList.add("key");
+      arrow(svg, info.colour, via === "cx", 90);
+      s.appendChild(document.createTextNode(via === "bank" ? "via Bank" : via === "cx" ? "via Charing X" : "other"));
+    });
+  });
+  html("span", {class: "note"}, key,
+       "Solid arrow: via Bank. Open arrow: via Charing Cross. Trains left of the line head north, right of it south.");
+}
+
+// ---- Departure board ----------------------------------------------------------
+
+function pickStation(name) {
+  settings.station = name;
+  store.set("boardStation", name);
+  markBoardStation();
+  render();
+  document.getElementById("board").scrollIntoView({behavior: "smooth", block: "center"});
+}
+function markBoardStation() {
+  document.querySelectorAll(".label").forEach(t => t.classList.toggle("picked", t.dataset.name === settings.station));
+  const here = document.getElementById("here");
+  if (!here) return;
+  here.innerHTML = "";
+  layout.stations.filter(s => s.name === settings.station).forEach(s =>
+    el("circle", {cx: s.x, cy: s.y, r: 10, class: "here"}, here));
+}
+
+function drawBoard(rows, state) {
+  document.getElementById("board-station").textContent = settings.station;
+  document.getElementById("board-dir").textContent =
+    (settings.direction === "north" ? "Northbound" : "Southbound") + " ⇅";
+  const ol = document.getElementById("board-rows");
+  ol.innerHTML = "";
+  const line = (a, b, cls) => {
+    const li = html("li", cls ? {class: cls} : {}, ol);
+    html("span", {}, li, a);
+    if (b) html("span", {}, li, b);
+  };
+  if (state.closed) { line("Service closed", "", "empty"); line(`First train about ${state.firstTrain}`, "", "empty"); return; }
+  if (state.stale) { line("No live train data", "", "empty"); line("Retrying…", "", "empty"); return; }
+  if (!rows.length) { line(state.loading ? "Loading…" : "No trains listed right now", "", "empty"); return; }
+  rows.forEach((d, i) => {
+    const dest = d.destination.replace(" Power Station", "") + (d.via ? ` via ${d.via}` : "");
+    line(`${i + 1} ${dest}`, d.seconds < 60 ? "due" : `${d.minutes} min`);
+  });
+}
+
+// ---- Status, closures, disruptions ----------------------------------------------
+
+function londonNow() {
+  const parts = new Intl.DateTimeFormat("en-GB", {timeZone: "Europe/London", hour: "2-digit", minute: "2-digit",
+    weekday: "short", hour12: false}).formatToParts(new Date());
+  const get = t => parts.find(p => p.type === t).value;
+  return {mins: (+get("hour") % 24) * 60 + +get("minute"), sunday: get("weekday") === "Sun"};
+}
+const hhmmToMins = s => +s.split(":")[0] * 60 + +s.split(":")[1];
+function closedInfo(haveTrains, status) {
+  const now = londonNow();
+  const first = now.sunday ? FIRST_TRAIN_SUNDAY : FIRST_TRAIN;
+  const overnight = now.mins >= 30 && now.mins < hhmmToMins(first);
+  const closed = (status || "").toLowerCase() === "service closed" || (overnight && !haveTrains);
+  return {closed: closed && !haveTrains, firstTrain: first};
+}
+function cleanReason(text) {
+  text = (text || "").replace(/^\s*northern line\s*:\s*/i, "").trim();
+  if (text && text === text.toUpperCase()) text = text.charAt(0) + text.slice(1).toLowerCase();
+  return text.split(/\s+/).join(" ");
+}
+function disruptionsFrom(statuses) {
+  const out = [], seen = new Set();
+  for (const st of statuses || []) {
+    const sev = st.statusSeverityDescription || "";
+    if (["good service", "service closed", ""].includes(sev.toLowerCase())) continue;
+    const reason = cleanReason(st.reason);
+    if (!seen.has(sev + "|" + reason)) { seen.add(sev + "|" + reason); out.push({severity: sev, reason}); }
+  }
+  return out;
+}
+const hhmm = sec => new Date(sec * 1000).toLocaleTimeString("en-GB",
+  {hour: "2-digit", minute: "2-digit", timeZone: "Europe/London"});
+
+// ---- Talking to TfL -------------------------------------------------------------
+
+async function tfl(path) {
+  const url = TFL + path + (settings.key ? "?app_key=" + encodeURIComponent(settings.key) : "");
+  const r = await fetch(url, {cache: "no-store"});
+  if (!r.ok) throw new Error(r.status === 429 ? "TfL is busy (too many requests)" : `TfL error ${r.status}`);
+  return r.json();
+}
+
+let nextArrivals = 0, nextStatus = 0, busy = false;
+async function refresh(force) {
+  if (busy || document.hidden) return;
+  const now = Date.now() / 1000;
+  busy = true;
+  try {
+    if (settings.demo) {
+      data.arrivals = Demo.arrivals(layout, now);
+      data.fetchedAt = now; data.status = "Demo mode"; data.error = null; data.disruptions = [];
+    } else {
+      if (force || now >= nextArrivals) {
+        try {
+          data.arrivals = await tfl("/Line/northern/Arrivals");
+          data.fetchedAt = Date.now() / 1000; data.error = null;
+          nextArrivals = now + ARRIVALS_EVERY;
+        } catch (e) {
+          data.error = navigator.onLine === false ? "No internet connection" : (e.message || "Can't reach TfL");
+          nextArrivals = now + 10;
+        }
+      }
+      if (force || now >= nextStatus) {
+        try {
+          const st = (await tfl("/Line/northern/Status"))[0].lineStatuses;
+          data.status = st[0].statusSeverityDescription;
+          data.disruptions = disruptionsFrom(st);
+        } catch (e) {}
+        nextStatus = now + STATUS_EVERY;
+      }
+    }
+  } finally { busy = false; }
+  render();
+}
+
+function render() {
+  if (!layout) return;
+  const now = Date.now() / 1000;
+  let arrivals = data.arrivals, fetchedAt = data.fetchedAt, status = data.status;
+  let disruptions = data.disruptions, error = data.error;
+  if (sim === "closed") { arrivals = []; status = "Service Closed"; }
+  if (sim === "stale") { fetchedAt -= 600; error = "TfL not responding"; }
+  if (sim === "disruption") {
+    status = "Minor Delays";
+    disruptions = [{severity: "Minor Delays", reason: "Minor delays between Camden Town and Kennington via " +
+      "Charing Cross due to an earlier signal failure at Euston. Good service on the rest of the line."}];
+  }
+  const loading = !fetchedAt && !error;
+  const elapsed = Math.max(0, Math.min(now - fetchedAt, 90));
+  const list = Trains.positions(arrivals, elapsed);
+  const night = closedInfo(list.length > 0, status);
+  const stale = !loading && !night.closed && now - fetchedAt > STALE_SECONDS;
+
+  drawTrains(list, stale);
+  drawKey(list);
+  drawBoard(Trains.departures(arrivals, settings.station, settings.direction, elapsed),
+            {closed: night.closed, firstTrain: night.firstTrain, stale, loading});
+
+  const st = document.getElementById("status");
+  st.textContent = loading ? "Loading…" : (status || (error ? "" : "…"));
+  st.classList.toggle("bad", !!status && !/good service|demo/i.test(status));
+
+  const notice = document.getElementById("notice");
+  notice.hidden = !(night.closed || stale);
+  notice.innerHTML = "";
+  if (night.closed) {
+    notice.textContent = "Service closed for the night";
+    html("small", {}, notice, `First trains from about ${night.firstTrain}`);
+  } else if (stale) {
+    notice.textContent = error && /internet/.test(error) ? "No internet connection" : "Live train data unavailable";
+    html("small", {}, notice, fetchedAt ? `Last update ${hhmm(fetchedAt)} · retrying` : "Can't reach TfL · retrying");
+  }
+
+  const dis = document.getElementById("disruption");
+  const show = night.closed || stale ? [] : disruptions || [];
+  dis.hidden = !show.length;
+  dis.innerHTML = "";
+  show.forEach(d => { const p = html("p", {}, dis); html("b", {}, p, "⚠ " + d.severity); p.append(d.reason || ""); });
+
+  let info = night.closed || stale || loading ? "" : `${list.length} trains`;
+  if (settings.demo) info += " · demo data";
+  else if (fetchedAt && !stale) info += ` · updated ${hhmm(fetchedAt)}`;
+  if (error && !stale && !settings.demo) info += " · data delayed";
+  document.getElementById("info").textContent = info;
+}
+
+// ---- Settings -------------------------------------------------------------------
+
+function setupControls() {
+  document.getElementById("board-dir").addEventListener("click", () => {
+    settings.direction = settings.direction === "north" ? "south" : "north";
+    store.set("boardDirection", settings.direction);
+    render();
+  });
+  const dlg = document.getElementById("settings");
+  document.getElementById("open-settings").addEventListener("click", () => {
+    document.getElementById("app-key").value = settings.key;
+    document.getElementById("demo").checked = settings.demo;
+    dlg.showModal();
+  });
+  dlg.addEventListener("close", () => {
+    if (dlg.returnValue !== "save") return;
+    settings.key = document.getElementById("app-key").value.trim();
+    settings.demo = document.getElementById("demo").checked;
+    store.set("tflKey", settings.key);
+    store.set("demo", settings.demo ? "1" : "0");
+    data.fetchedAt = 0; data.arrivals = [];
+    refresh(true);
+  });
+}
+
+function tick() {
+  document.getElementById("clock").textContent = new Date().toLocaleTimeString("en-GB",
+    {hour: "2-digit", minute: "2-digit", timeZone: "Europe/London"});
+}
+
+async function start() {
+  tick(); setInterval(tick, 1000);
+  setupControls();
+  layout = await (await fetch("layout.json")).json();
+  Trains.setLayout(layout);
+  await drawMap();
+  render();
+  refresh(true);
+  setInterval(() => refresh(false).catch(() => {}), DRAW_EVERY * 1000);
+  // Phones pause pages in the background: catch up as soon as it's opened again.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(true); });
+}
+start();
+
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}

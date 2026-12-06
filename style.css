@@ -1,0 +1,80 @@
+/* Metropolitan Line: free (SIL Open Font License) font drawn from Edward Johnston's
+   1916 Underground lettering, via Railway Sans. Same font as the Pi map. */
+@font-face { font-family: "Metropolitan Line"; src: url("fonts/metropolitan-line.ttf") format("truetype"); font-display: swap; }
+@font-face { font-family: "DotGothic16"; src: url("fonts/dotgothic16.woff2") format("woff2"); font-display: swap; }
+
+:root {
+  --name: #d7dde6; --ink: #e9ecf1; --panel: #0b0e14; --header: #151b26; --head-text: #ffffff;
+  --rule: #263042; --dot: #0b0e14; --muted: #8792a2; --ok: #6fdc8c; --amber: #ffb000; --bad: #ff5a4f;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--panel); color: var(--ink);
+  font-family: "Metropolitan Line", "Roboto", Arial, sans-serif; -webkit-tap-highlight-color: transparent; }
+
+header { position: sticky; top: 0; z-index: 5; background: var(--header); border-bottom: 1px solid var(--rule);
+  padding: calc(env(safe-area-inset-top) + 10px) 16px 8px; }
+header .row { display: flex; align-items: baseline; justify-content: space-between; }
+h1 { margin: 0; font-size: 24px; font-weight: 600; color: var(--head-text); }
+#clock { font-size: 22px; font-weight: 600; color: var(--head-text); font-variant-numeric: tabular-nums; }
+.status { margin-top: 2px; font-size: 14px; color: var(--ok); }
+.status.bad { color: var(--amber); }
+
+main { padding: 10px 10px calc(env(safe-area-inset-bottom) + 16px); max-width: 520px; margin: 0 auto; }
+.card { background: #121722; border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+
+.notice { color: var(--amber); font-size: 16px; }
+.notice small { display: block; color: #aab4c3; font-size: 13px; margin-top: 3px; }
+.disruption { border-color: #5a4300; background: #1c1607; font-size: 14px; line-height: 1.35; }
+.disruption b { color: var(--amber); display: block; margin-bottom: 3px; }
+.disruption p { margin: 0 0 6px; }
+.disruption p:last-child { margin: 0; }
+
+.board { background: #000; }
+.board-head { display: flex; justify-content: space-between; align-items: center; color: #fff;
+  font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
+#board-dir { background: #1d2533; color: #fff; border: 1px solid #34405a; border-radius: 14px;
+  font: inherit; font-size: 13px; padding: 4px 10px; }
+#board-rows { list-style: none; margin: 6px 0 2px; padding: 0; font-family: "DotGothic16", monospace;
+  color: var(--amber); font-size: 16px; min-height: 5.8em; }
+#board-rows li { display: flex; justify-content: space-between; gap: 10px; line-height: 1.45; }
+#board-rows li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#board-rows li.empty { color: #8a6000; }
+.hint { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+
+#map { display: block; width: 100%; height: auto; margin: 4px 0 10px; }
+.track { stroke: var(--ink); stroke-width: 5; fill: none; }
+.tick { stroke: var(--ink); stroke-width: 3.5; }
+.ichange { fill: var(--dot); stroke: var(--ink); stroke-width: 2.4; }
+.label { fill: var(--name); font-size: 13px; }
+.label.picked { fill: var(--amber); }
+.tap { fill: transparent; cursor: pointer; }
+.nr { fill: #e21836; }
+.train { transition: transform 5s linear; }
+.train path { stroke: var(--panel); stroke-width: 1.4; }
+.train path.hole, .key path.hole { fill: var(--panel) !important; stroke: none; }
+#trains { transition: opacity 1.5s; }
+#trains.stale { opacity: 0; }
+.here { fill: none; stroke: var(--amber); stroke-width: 2; }
+
+.key { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: center; font-size: 14px; }
+.key .dest { white-space: nowrap; }
+.key .vias { display: flex; gap: 12px; color: var(--muted); }
+.key .vias span { display: inline-flex; align-items: center; gap: 4px; }
+.key .note { grid-column: 1 / -1; color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+footer { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 13px; padding: 4px 2px; }
+footer button, .buttons button { background: #1d2533; color: #fff; border: 1px solid #34405a; border-radius: 8px;
+  font: inherit; font-size: 14px; padding: 7px 14px; }
+
+dialog { background: #151b26; color: var(--ink); border: 1px solid var(--rule); border-radius: 12px; width: min(92vw, 420px); }
+dialog::backdrop { background: rgba(0, 0, 0, .6); }
+dialog h2 { margin: 0 0 12px; font-size: 20px; }
+dialog label { display: block; font-size: 14px; margin-bottom: 6px; }
+dialog input[type=text] { width: 100%; font-size: 16px; padding: 8px; border-radius: 6px; border: 1px solid #34405a;
+  background: #0b0e14; color: #fff; }
+dialog .small { color: var(--muted); font-size: 12px; margin: 6px 0 14px; }
+dialog .check { display: flex; gap: 8px; align-items: center; }
+.buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.buttons .plain { background: none; border-color: transparent; }
+#save-settings { background: #0d5f9e; border-color: #0d5f9e; }
