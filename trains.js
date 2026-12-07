@@ -6,7 +6,7 @@
   const TYPICAL_GAP_SECONDS = 120;
   const TERMINI = ["high barnet", "edgware", "mill hill east", "morden", "battersea", "kennington"];
 
-  let STATIONS = {}, NEIGHBOURS = {}, BY_NAME = {}, NAMES_LONGEST_FIRST = [], EDGES = {}, BRANCH = {};
+  let STATIONS = {}, NEIGHBOURS = {}, BY_NAME = {}, NAMES_LONGEST_FIRST = [], EDGES = {}, BRANCH = {}, NORTH_BRANCH = {};
 
   function norm(name) {
     let s = name.toLowerCase();
@@ -30,6 +30,10 @@
     NAMES_LONGEST_FIRST = Object.keys(BY_NAME).map((n, i) => [n, i])
       .sort((p, q) => q[0].length - p[0].length || p[1] - q[1]).map(p => p[0]);
     BRANCH = {cx: new Set(layout.branches.cx), bank: new Set(layout.branches.bank)};
+    NORTH_BRANCH = {};
+    layout.branches.edgware.forEach(k => NORTH_BRANCH[k] = "edgware");
+    layout.branches.barnet.forEach(k => NORTH_BRANCH[k] = "barnet");
+    NORTH_BRANCH["mill hill east"] = "barnet";
   }
 
   function branchHint(text) {
@@ -104,12 +108,16 @@
     return options.length ? options.slice().sort()[0] : null;
   }
 
+  function trainKey(a) {
+    const vid = (a.vehicleId || "").trim();
+    const dest = a.destinationName || a.towards || "";
+    return vid && vid.replace(/0/g, "") ? `v${vid}|${dest}` : `l${a.currentLocation || ""}|${dest}`;
+  }
+
   function groupTrains(arrivals) {
     const groups = new Map();
     for (const a of arrivals) {
-      const vid = (a.vehicleId || "").trim();
-      const dest = a.destinationName || a.towards || "";
-      const key = vid && vid.replace(/0/g, "") ? `v${vid}|${dest}` : `l${a.currentLocation || ""}|${dest}`;
+      const key = trainKey(a);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(a);
     }
@@ -204,10 +212,41 @@
     return out;
   }
 
-  function departures(arrivals, station, direction, elapsed, count) {
+  // Stations where the branches have their own platforms: the board can show
+  // one list per platform pair. Camden Town splits by northern branch
+  // (Edgware / High Barnet), Euston and Kennington by central branch (Bank / CX).
+  const SPLIT_STATIONS = {"camden town": ["edgware", "barnet"], "euston": ["bank", "cx"],
+                          "kennington": ["bank", "cx"]};
+
+  function platformGroup(station, direction, dest, via, origin) {
+    if (station === "camden town") {
+      if (direction === "north") return NORTH_BRANCH[resolve(dest)] || null;
+      return origin || null;
+    }
+    if (via) return via;
+    const d = resolve(dest);
+    if (d === "battersea power station" || d === "nine elms") return "cx";
+    return null;
+  }
+
+  function origins(arrivals, elapsed) {
+    const out = {};
+    for (const [key, preds] of groupTrains(arrivals)) {
+      let t = null;
+      try { t = positionTrain(key, preds, elapsed); } catch (e) { t = null; }
+      if (!t) continue;
+      const b = new Set([t.edge[0], t.edge[1]].map(k => NORTH_BRANCH[k]).filter(Boolean));
+      if (b.size === 1) out[key] = [...b][0];
+    }
+    return out;
+  }
+
+  function departures(arrivals, station, direction, elapsed, count, split) {
     count = count || 5; elapsed = elapsed || 0;
     const want = norm(station);
     const here = resolve(station);
+    const groups = SPLIT_STATIONS[want];
+    const orig = want === "camden town" && direction === "south" ? origins(arrivals, elapsed) : {};
     let out = [];
     for (const a of arrivals) {
       if (norm(a.stationName || "") !== want) continue;
@@ -223,15 +262,27 @@
       if (going !== direction) continue;
       const via = branchHint(a.towards) || branchHint(a.destinationName);
       const secs = Math.trunc(Math.max(0, (a.timeToStation || 0) - elapsed));
+      const group = groups ? platformGroup(want, direction, dest, via, orig[trainKey(a)]) : null;
       out.push({destination: dest, via: {bank: "Bank", cx: "CX"}[via] || null, seconds: secs,
-                minutes: Math.floor(secs / 60), platform: a.platformName});
+                minutes: Math.floor(secs / 60), platform: a.platformName, group});
     }
     out.sort((p, q) => p.seconds - q.seconds);
     if (elapsed > 30) out = out.filter(d => d.seconds > 0);
-    return out.slice(0, count);
+    if (groups) {
+      // Unsure which platform? Go by TfL's platform name, as used by the others.
+      const byPlatform = {};
+      out.forEach(d => { if (d.group && d.platform && !(d.platform in byPlatform)) byPlatform[d.platform] = d.group; });
+      out.forEach(d => { if (!d.group) d.group = byPlatform[d.platform] || groups[0]; });
+    }
+    if (!(split && groups)) return out.slice(0, count);
+    const kept = {};
+    groups.forEach(g => kept[g] = 0);
+    return out.filter(d => (kept[d.group] ?? count) < count && ++kept[d.group]);
   }
 
-  const api = {setLayout, norm, positions, departures, branchHint, terminusKey, findNames};
+  const splitGroups = station => SPLIT_STATIONS[norm(station)] || null;
+
+  const api = {setLayout, norm, positions, departures, splitGroups, branchHint, terminusKey, findNames};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Trains = api;
 })(this);

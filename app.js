@@ -7,6 +7,7 @@ const ARRIVALS_EVERY = 20;   // seconds between asking TfL for trains
 const STATUS_EVERY = 60;     // seconds between asking TfL for line status
 const DRAW_EVERY = 5;        // trains glide between TfL updates
 const STALE_SECONDS = 240;   // hide trains after 4 minutes without fresh data
+const BOARD_ROWS = 4;        // trains per board (per platform at Camden, Euston, Kennington)
 const FIRST_TRAIN = "05:30", FIRST_TRAIN_SUNDAY = "07:00";
 
 const params = new URLSearchParams(location.search);
@@ -219,23 +220,44 @@ function markBoardStation() {
     el("circle", {cx: s.x, cy: s.y, r: 10, class: "here"}, here));
 }
 
+// Names for the separate platform boards at Camden Town, Euston and Kennington.
+const PLATFORM_NAMES = {
+  edgware: "Edgware branch platform", barnet: "High Barnet branch platform",
+  bank: "Bank branch platform", cx: "Charing Cross branch platform",
+};
+
 function drawBoard(rows, state) {
   document.getElementById("board-station").textContent = settings.station;
   document.getElementById("board-dir").textContent =
     (settings.direction === "north" ? "Northbound" : "Southbound") + " ⇅";
-  const ol = document.getElementById("board-rows");
-  ol.innerHTML = "";
+  const box = document.getElementById("board-rows");
+  box.innerHTML = "";
+  let ol = html("ol", {}, box);
   const line = (a, b, cls) => {
     const li = html("li", cls ? {class: cls} : {}, ol);
     html("span", {}, li, a);
     if (b) html("span", {}, li, b);
   };
-  if (state.closed) { line("Service closed", "", "empty"); line(`First train about ${state.firstTrain}`, "", "empty"); return; }
-  if (state.stale) { line("No live train data", "", "empty"); line("Retrying…", "", "empty"); return; }
-  if (!rows.length) { line(state.loading ? "Loading…" : "No trains listed right now", "", "empty"); return; }
-  rows.forEach((d, i) => {
+  const list = items => items.forEach((d, i) => {
     const dest = d.destination.replace(" Power Station", "") + (d.via ? ` via ${d.via}` : "");
     line(`${i + 1} ${dest}`, d.seconds < 60 ? "due" : `${d.minutes} min`);
+  });
+  if (state.closed) { line("Service closed", "", "empty"); line(`First train about ${state.firstTrain}`, "", "empty"); return; }
+  if (state.stale) { line("No live train data", "", "empty"); line("Retrying…", "", "empty"); return; }
+  const groups = Trains.splitGroups(settings.station);
+  if (!groups) {
+    if (!rows.length) line(state.loading ? "Loading…" : "No trains listed right now", "", "empty");
+    list(rows);
+    return;
+  }
+  // One board per platform pair.
+  box.removeChild(ol);
+  groups.forEach(g => {
+    html("h3", {class: "platform"}, box, PLATFORM_NAMES[g]);
+    ol = html("ol", {}, box);
+    const mine = rows.filter(d => d.group === g);
+    if (!mine.length) line(state.loading ? "Loading…" : "No trains listed right now", "", "empty");
+    list(mine);
   });
 }
 
@@ -335,7 +357,7 @@ function render() {
 
   drawTrains(list, stale);
   drawKey(list);
-  drawBoard(Trains.departures(arrivals, settings.station, settings.direction, elapsed),
+  drawBoard(Trains.departures(arrivals, settings.station, settings.direction, elapsed, BOARD_ROWS, true),
             {closed: night.closed, firstTrain: night.firstTrain, stale, loading});
 
   const st = document.getElementById("status");

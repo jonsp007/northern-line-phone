@@ -35,8 +35,12 @@ main { padding: 10px 10px calc(env(safe-area-inset-bottom) + 16px); max-width: 5
   font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
 #board-dir { background: #1d2533; color: #fff; border: 1px solid #34405a; border-radius: 14px;
   font: inherit; font-size: 13px; padding: 4px 10px; }
-#board-rows { list-style: none; margin: 6px 0 2px; padding: 0; font-family: "DotGothic16", monospace;
-  color: var(--amber); font-size: 16px; min-height: 5.8em; }
+#board-rows { margin: 6px 0 2px; min-height: 5.8em; }
+#board-rows ol { list-style: none; margin: 0; padding: 0; font-family: "DotGothic16", monospace;
+  color: var(--amber); font-size: 16px; }
+#board-rows h3.platform { margin: 10px 0 3px; font-size: 13px; font-weight: 600; color: #ffffff; }
+#board-rows h3.platform:first-child { margin-top: 2px; }
+#board-rows h3.platform + ol { border-left: 2px solid #34405a; padding-left: 8px; }
 #board-rows li { display: flex; justify-content: space-between; gap: 10px; line-height: 1.45; }
 #board-rows li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #board-rows li.empty { color: #8a6000; }
