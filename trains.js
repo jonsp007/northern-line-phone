@@ -134,45 +134,34 @@
     const loc = (first.currentLocation || "").trim();
     const locL = loc.toLowerCase();
     const names = findNames(loc);
-    const near = (a, b) => !!(a && NEIGHBOURS[a] && NEIGHBOURS[a].has(b));
 
-    let frm = null, to = null, frac = 1.0;
-    if (locL.startsWith("between") && names.length >= 2) {
-      let a = resolve(names[0], hint);
-      const b = resolve(names[1], hint, a);
-      a = resolve(names[0], hint, b);
-      if (a && b && near(a, b)) {
-        frm = a; to = b;
-        frac = b === nxt ? 1 - Math.min(tts, TYPICAL_GAP_SECONDS) / TYPICAL_GAP_SECONDS : 0.5;
-        frac = clamp(frac, 0.1, 0.9);
-      }
-    } else if ((locL.startsWith("at ") || locL.startsWith("at platform")) && names.length) {
-      const s = resolve(names[0], hint, nxt);
-      if (s) { frm = s; to = s; frac = 1.0; }
-    } else if (/^(left|departed|leaving)/.test(locL) && names.length) {
-      const s = resolve(names[0], hint, nxt);
-      if (s && nxt && near(s, nxt)) {
-        frm = s; to = nxt;
-        frac = clamp(1 - tts / TYPICAL_GAP_SECONDS, 0.2, 0.9);
-      }
-    } else if (/^(approaching|near)/.test(locL) && names.length) {
-      const s = resolve(names[0], hint, nxt);
-      if (s) {
-        const prev = guessPrevious(s, s === nxt ? after : nxt, hint);
-        const f = clamp(1 - tts / TYPICAL_GAP_SECONDS, 0.8, 0.95);
-        if (prev) { frm = prev; to = s; frac = f; } else { frm = s; to = s; frac = 1.0; }
+    // Place the train by its time to the next station: the same number the
+    // departure board shows, so a train that's "due" is drawn just short of
+    // the platform. TfL's location text often lags behind, so it is only used
+    // to tell which station the train is coming from.
+    let gap = TYPICAL_GAP_SECONDS;
+    if (after) {
+      for (const p of preds.slice(1)) {
+        if (resolve(p.stationName, hint, nxt) === after) {
+          const d = (p.timeToStation || 0) - tts;
+          if (d >= 45 && d <= 300) gap = d;   // this train's own time between stations
+          break;
+        }
       }
     }
-
-    if (to === null) {
-      if (!nxt) return null;
-      if (tts <= 30) { frm = nxt; to = nxt; frac = 1.0; }
-      else {
-        const prev = guessPrevious(nxt, after, hint);
-        if (prev) { frm = prev; to = nxt; frac = Math.max(0.1, 1 - Math.min(tts, TYPICAL_GAP_SECONDS) / TYPICAL_GAP_SECONDS); }
-        else { frm = nxt; to = nxt; frac = 1.0; }
+    if (!nxt) return null;
+    let prev = null;
+    const atNext = locL.startsWith("at ") && names.length > 0 && resolve(names[0], hint, after) === nxt;
+    if (!atNext) {
+      for (const n of names) {
+        const s = resolve(n, hint, nxt);
+        if (s && s !== nxt && s !== after && NEIGHBOURS[nxt].has(s)) { prev = s; break; }
       }
+      if (prev === null && (tts > 30 || after)) prev = guessPrevious(nxt, after, hint);
     }
+    let frm, to, frac;
+    if (prev) { frm = prev; to = nxt; frac = 1 - Math.min(tts, gap) / gap; }
+    else { frm = nxt; to = nxt; frac = 1.0; }
 
     const [x, y] = edgePoint(frm, to, frac);
 
