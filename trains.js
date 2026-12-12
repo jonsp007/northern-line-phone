@@ -1,9 +1,17 @@
 // Turns TfL arrival predictions into train positions on the phone map.
 // A line-by-line copy of trains.py (the Pi version), so both place trains the
-// same way. If you change one, change the other: tests/test_phone.py checks they agree.
+// same way. If you change one, change the other.
 (function (root) {
   "use strict";
   const TYPICAL_GAP_SECONDS = 120;
+  // Ignore station-to-station times outside this range (odd or missing predictions).
+  const MIN_GAP_SECONDS = 40, MAX_GAP_SECONDS = 420;
+  // Roughly how long a train stands at each platform. A stretch's time from TfL
+  // includes this stop, so the train is drawn waiting at the station first.
+  const DWELL_SECONDS = 20;
+  // A fresh prediction that puts a train only slightly behind where it was last
+  // drawn is treated as "held up": it waits rather than sliding backwards.
+  const HOLD_BACK = 0.35;
   const TERMINI = ["high barnet", "edgware", "mill hill east", "morden", "battersea", "kennington"];
 
   let STATIONS = {}, NEIGHBOURS = {}, BY_NAME = {}, NAMES_LONGEST_FIRST = [], EDGES = {}, BRANCH = {}, NORTH_BRANCH = {};
@@ -127,8 +135,51 @@
 
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-  function positionTrain(key, preds, elapsed) {
-    if (elapsed) preds = preds.map(p => Object.assign({}, p, {timeToStation: Math.max(0, (p.timeToStation || 0) - elapsed)}));
+  // Seconds since 1970 for a TfL time like "2026-12-12T09:36:03.1234567Z".
+  function timestamp(text) {
+    const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?/.exec(text || "");
+    if (!m) return null;
+    return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000 + (m[7] ? +("0." + m[7]) : 0);
+  }
+
+  // How old TfL's prediction already was when we fetched it. TfL works out each
+  // prediction at "timestamp" and then serves it from a cache for a while.
+  function predictionAge(p, fetchedAt) {
+    if (!fetchedAt) return 0;
+    const ts = timestamp(p.timestamp);
+    return ts === null ? 0 : clamp(fetchedAt - ts, 0, 60);
+  }
+
+  // Typical time from one station to the next, in each direction, from TfL's own
+  // predictions: each train says when it reaches every station ahead, so the gap
+  // between two neighbouring stations is that stretch's running time (plus the stop).
+  function segmentTimes(groups) {
+    const samples = {};
+    for (const preds of groups.values()) {
+      const first = preds[0];
+      const hint = branchHint(first.towards) || branchHint(first.destinationName);
+      let last = null, lastT = null;
+      for (const p of preds) {
+        const k = resolve(p.stationName, hint, last);
+        const t = p.timeToStation || 0;
+        if (last && k && k !== last && NEIGHBOURS[last].has(k)) {
+          const d = t - lastT;
+          if (d >= MIN_GAP_SECONDS && d <= MAX_GAP_SECONDS) (samples[last + "|" + k] = samples[last + "|" + k] || []).push(d);
+        }
+        if (k) { last = k; lastT = t; }
+      }
+    }
+    const out = {};
+    for (const [seg, v] of Object.entries(samples)) { v.sort((a, b) => a - b); out[seg] = v[Math.floor(v.length / 2)]; }
+    return out;
+  }
+
+  const gapFor = (frm, to, times) => times[frm + "|" + to] || times[to + "|" + frm] || TYPICAL_GAP_SECONDS;
+
+  function positionTrain(key, preds, elapsed, times, fetchedAt) {
+    preds = preds.map(p => Object.assign({}, p, {timeToStation:
+      Math.max(0, (p.timeToStation || 0) - (elapsed || 0) - predictionAge(p, fetchedAt))}));
+    preds.sort((p, q) => p.timeToStation - q.timeToStation);
     const first = preds[0];
     const hint = branchHint(first.towards) || branchHint(first.destinationName);
     let nxt = resolve(first.stationName, hint);
@@ -144,19 +195,8 @@
     const names = findNames(loc);
 
     // Place the train by its time to the next station: the same number the
-    // departure board shows, so a train that's "due" is drawn just short of
-    // the platform. TfL's location text often lags behind, so it is only used
-    // to tell which station the train is coming from.
-    let gap = TYPICAL_GAP_SECONDS;
-    if (after) {
-      for (const p of preds.slice(1)) {
-        if (resolve(p.stationName, hint, nxt) === after) {
-          const d = (p.timeToStation || 0) - tts;
-          if (d >= 45 && d <= 300) gap = d;   // this train's own time between stations
-          break;
-        }
-      }
-    }
+    // departure board shows. TfL's location text often lags behind, so it is
+    // only used to tell which station the train is coming from.
     if (!nxt) return null;
     let prev = null;
     const atNext = locL.startsWith("at ") && names.length > 0 && resolve(names[0], hint, after) === nxt;
@@ -168,7 +208,15 @@
       if (prev === null && (tts > 30 || after)) prev = guessPrevious(nxt, after, hint);
     }
     let frm, to, frac;
-    if (prev) { frm = prev; to = nxt; frac = 1 - Math.min(tts, gap) / gap; }
+    if (prev) {
+      // How long this stretch usually takes, so a train on a long stretch
+      // (say Finchley Central - Mill Hill East) moves slower than on a short one.
+      const gap = gapFor(prev, nxt, times || {});
+      const run = Math.max(gap - DWELL_SECONDS, gap * 0.6);
+      frm = prev; to = nxt; frac = 1 - Math.min(tts, run) / run;
+      // TfL says it has set off, so don't draw it in the platform.
+      if (frac < 0.1 && /^(between|left|departed|leaving)/.test(locL)) frac = 0.1;
+    }
     else { frm = nxt; to = nxt; frac = 1.0; }
 
     const [x, y] = edgePoint(frm, to, frac);
@@ -191,8 +239,8 @@
       via: branchHint(first.towards) || branchHint(first.destinationName),
       location: loc,
       nextStation: nxt ? STATIONS[nxt].name : null,
-      secondsToNext: tts,
-      edge: [frm, to, frac],
+      secondsToNext: Math.trunc(tts),
+      edge: [frm, to, Math.round(frac * 1000) / 1000],
     };
   }
 
@@ -202,14 +250,38 @@
     return "other";
   }
 
-  function positions(arrivals, elapsed) {
+  // Where every train is now. elapsed: seconds since the predictions were fetched;
+  // fetchedAt: when (to allow for TfL's cache delay); memory: an object kept between
+  // calls, to remember stretch times and stop trains jumping backwards.
+  function positions(arrivals, elapsed, fetchedAt, memory) {
+    const groups = groupTrains(arrivals);
+    let times = segmentTimes(groups);
+    if (memory) times = memory.times = Object.assign(memory.times || {}, times);
     const out = [];
-    for (const [key, preds] of groupTrains(arrivals)) {
+    for (const [key, preds] of groups) {
       let t = null;
-      try { t = positionTrain(key, preds, elapsed || 0); } catch (e) { t = null; }
-      if (t) out.push(t);
+      try { t = positionTrain(key, preds, elapsed || 0, times, fetchedAt); } catch (e) { t = null; }
+      if (t) out.push(memory ? noBacksliding(t, memory) : t);
+    }
+    if (memory) {
+      const seen = new Set(out.map(t => t.id));
+      for (const k of Object.keys(memory.last || {})) if (!seen.has(k)) delete memory.last[k];
     }
     return out;
+  }
+
+  function noBacksliding(t, memory) {
+    const last = memory.last = memory.last || {};
+    let [frm, to, frac] = t.edge;
+    const old = last[t.id];
+    if (old && old[0] === frm && old[1] === to && frm !== to && frac < old[2] && old[2] <= frac + HOLD_BACK) {
+      frac = old[2];
+      const [x, y] = edgePoint(frm, to, frac);
+      t.x = Math.round(x * 10) / 10; t.y = Math.round(y * 10) / 10;
+      t.edge = [frm, to, frac];
+    }
+    last[t.id] = [frm, to, frac];
+    return t;
   }
 
   // Stations where the branches have their own platforms: the board can show
@@ -229,11 +301,12 @@
     return null;
   }
 
-  function origins(arrivals, elapsed) {
+  function origins(arrivals, elapsed, fetchedAt) {
     const out = {};
-    for (const [key, preds] of groupTrains(arrivals)) {
+    const groups = groupTrains(arrivals), times = segmentTimes(groups);
+    for (const [key, preds] of groups) {
       let t = null;
-      try { t = positionTrain(key, preds, elapsed); } catch (e) { t = null; }
+      try { t = positionTrain(key, preds, elapsed, times, fetchedAt); } catch (e) { t = null; }
       if (!t) continue;
       const b = new Set([t.edge[0], t.edge[1]].map(k => NORTH_BRANCH[k]).filter(Boolean));
       if (b.size === 1) out[key] = [...b][0];
@@ -241,12 +314,12 @@
     return out;
   }
 
-  function departures(arrivals, station, direction, elapsed, count, split) {
+  function departures(arrivals, station, direction, elapsed, count, split, fetchedAt) {
     count = count || 5; elapsed = elapsed || 0;
     const want = norm(station);
     const here = resolve(station);
     const groups = SPLIT_STATIONS[want];
-    const orig = want === "camden town" && direction === "south" ? origins(arrivals, elapsed) : {};
+    const orig = want === "camden town" && direction === "south" ? origins(arrivals, elapsed, fetchedAt) : {};
     let out = [];
     for (const a of arrivals) {
       if (norm(a.stationName || "") !== want) continue;
@@ -261,7 +334,7 @@
       }
       if (going !== direction) continue;
       const via = branchHint(a.towards) || branchHint(a.destinationName);
-      const secs = Math.trunc(Math.max(0, (a.timeToStation || 0) - elapsed));
+      const secs = Math.trunc(Math.max(0, (a.timeToStation || 0) - elapsed - predictionAge(a, fetchedAt)));
       const group = groups ? platformGroup(want, direction, dest, via, orig[trainKey(a)]) : null;
       out.push({destination: dest, via: {bank: "Bank", cx: "CX"}[via] || null, seconds: secs,
                 minutes: Math.floor(secs / 60), platform: a.platformName, group});
@@ -282,7 +355,7 @@
 
   const splitGroups = station => SPLIT_STATIONS[norm(station)] || null;
 
-  const api = {setLayout, norm, positions, departures, splitGroups, branchHint, terminusKey, findNames};
+  const api = {setLayout, norm, positions, timestamp, departures, splitGroups, branchHint, terminusKey, findNames};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Trains = api;
 })(this);
