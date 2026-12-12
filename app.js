@@ -340,6 +340,10 @@ async function refresh(force) {
   render();
 }
 
+// Remembered between redraws: typical station-to-station times and where each
+// train was last drawn, so trains don't jump backwards.
+const trainMemory = {};
+
 function render() {
   if (!layout) return;
   const now = Date.now() / 1000;
