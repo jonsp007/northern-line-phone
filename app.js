@@ -337,6 +337,10 @@ async function refresh(force) {
   render();
 }
 
+// Remembered between redraws: typical station-to-station times and where each
+// train was last drawn, so trains don't jump backwards.
+const trainMemory = {};
+
 function render() {
   if (!layout) return;
   const now = Date.now() / 1000;
@@ -351,13 +355,13 @@ function render() {
   }
   const loading = !fetchedAt && !error;
   const elapsed = Math.max(0, Math.min(now - fetchedAt, 90));
-  const list = Trains.positions(arrivals, elapsed);
+  const list = Trains.positions(arrivals, elapsed, fetchedAt, trainMemory);
   const night = closedInfo(list.length > 0, status);
   const stale = !loading && !night.closed && now - fetchedAt > STALE_SECONDS;
 
   drawTrains(list, stale);
   drawKey(list);
-  drawBoard(Trains.departures(arrivals, settings.station, settings.direction, elapsed, BOARD_ROWS, true),
+  drawBoard(Trains.departures(arrivals, settings.station, settings.direction, elapsed, BOARD_ROWS, true, fetchedAt),
             {closed: night.closed, firstTrain: night.firstTrain, stale, loading});
 
   const st = document.getElementById("status");
