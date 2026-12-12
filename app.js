@@ -26,6 +26,9 @@ const sim = settings.demo ? params.get("sim") : null;   // ?sim=closed|stale|dis
 let layout = null;
 const stations = {};
 const data = {arrivals: [], fetchedAt: 0, status: null, disruptions: [], error: null};
+// Remembered between redraws: typical station-to-station times, and where each
+// train was last drawn so it waits rather than jumping backwards.
+const trainMemory = {};
 
 function el(tag, attrs, parent) {
   const e = document.createElementNS(NS, tag);
@@ -351,13 +354,13 @@ function render() {
   }
   const loading = !fetchedAt && !error;
   const elapsed = Math.max(0, Math.min(now - fetchedAt, 90));
-  const list = Trains.positions(arrivals, elapsed);
+  const list = Trains.positions(arrivals, elapsed, data.fetchedAt, trainMemory);
   const night = closedInfo(list.length > 0, status);
   const stale = !loading && !night.closed && now - fetchedAt > STALE_SECONDS;
 
   drawTrains(list, stale);
   drawKey(list);
-  drawBoard(Trains.departures(arrivals, settings.station, settings.direction, elapsed, BOARD_ROWS, true),
+  drawBoard(Trains.departures(arrivals, settings.station, settings.direction, elapsed, BOARD_ROWS, data.fetchedAt, true),
             {closed: night.closed, firstTrain: night.firstTrain, stale, loading});
 
   const st = document.getElementById("status");
