@@ -1,7 +1,7 @@
 // Lets the app open instantly and install to the home screen.
 // Always tries the network first, so updates show up straight away;
 // falls back to the saved copy when there's no signal. Train data is never saved.
-const CACHE = "northern-line-v3";
+const CACHE = "northern-line-v4";
 const FILES = ["./", "index.html", "style.css", "app.js", "trains.js", "demo.js", "layout.json",
   "manifest.webmanifest", "icon-192.png", "icon-512.png", "fonts/metropolitan-line.ttf", "fonts/dotgothic16.woff2"];
 

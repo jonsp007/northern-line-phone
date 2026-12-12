@@ -1,6 +1,6 @@
 // Turns TfL arrival predictions into train positions on the phone map.
 // A line-by-line copy of trains.py (the Pi version), so both place trains the
-// same way. If you change one, change the other.
+// same way. If you change one, change the other: tests/test_phone.py checks they agree.
 (function (root) {
   "use strict";
   const TYPICAL_GAP_SECONDS = 120;
@@ -356,7 +356,7 @@
 
   const splitGroups = station => SPLIT_STATIONS[norm(station)] || null;
 
-  const api = {setLayout, norm, positions, timestamp, departures, splitGroups, branchHint, terminusKey, findNames};
+  const api = {setLayout, norm, positions, departures, splitGroups, branchHint, terminusKey, findNames};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Trains = api;
 })(this);
