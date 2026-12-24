@@ -11,6 +11,9 @@ const TFL_TIMEOUT = 15;      // give up on a request after this many seconds
 const BOARD_ROWS = 4;        // trains per board (per platform at Camden, Euston, Kennington)
 const FIRST_TRAIN = "05:30", FIRST_TRAIN_SUNDAY = "07:00";
 
+const HOME_STATION = "Kentish Town", HOME_DIRECTION = "south";   // the board when the app opens
+const HOME_AFTER = 300;      // back to that after this many seconds in the background
+
 const params = new URLSearchParams(location.search);
 const store = {
   get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } },
@@ -19,10 +22,10 @@ const store = {
 const settings = {
   key: store.get("tflKey", ""),
   demo: params.get("demo") === "1" || store.get("demo", "0") === "1",
-  station: params.get("station") || store.get("boardStation", "Kentish Town"),
-  direction: params.get("direction") || store.get("boardDirection", "south"),
+  station: params.get("station") || HOME_STATION,       // always starts here, whatever was picked last time
+  direction: params.get("direction") || HOME_DIRECTION,
 };
-const sim = settings.demo ? params.get("sim") : null;   // ?sim=closed|stale|disruption, demo only
+const sim = settings.demo ? params.get("sim") : null;   // ?sim=closed|stale|disruption|disruptions, demo only
 
 let layout = null;
 const stations = {};
@@ -100,17 +103,23 @@ async function drawMap() {
     // Names read across. On the left, the line tags sit between the name and the line.
     const gap = 20;
     const conn = s.connections || [];
-    const g = el("g", {}, labels);
-    const t = el("text", {class: "label", y: 4.5, "data-name": s.name}, g);
+    const g = el("g", {class: "station", "data-name": s.name}, labels);
+    const name = el("g", {}, g), tags = el("g", {}, g);
+    const box = el("rect", {class: "home-box", x: -5, y: -8.5, height: 17.5, rx: 2.5}, name);
+    const t = el("text", {class: "label", y: 4.5}, name);
     t.textContent = s.short || s.name;
     const w = t.getComputedTextLength();
     const tw = tagsWidth(conn);
+    box.setAttribute("width", w + 10);
+    // When boxed, move things a little to keep the box clear of the trains and tags.
+    name.style.setProperty("--nudge", right ? "4px" : tw ? "-8px" : "-4px");
+    tags.style.setProperty("--nudge", !right ? "0px" : conn[0] === "nr" ? "12px" : "8px");
     if (right) {
       g.setAttribute("transform", `translate(${s.x + gap},${s.y})`);
-      drawTags(g, conn, w);
+      drawTags(tags, conn, w);
     } else {
       g.setAttribute("transform", `translate(${s.x - gap - tw - w},${s.y})`);
-      drawTags(g, conn, w);
+      drawTags(tags, conn, w);
     }
     // A generous invisible box, so a station is easy to tap.
     const x0 = right ? s.x - 10 : s.x - gap - tw - w - 4;
@@ -211,13 +220,12 @@ function drawKey(list) {
 
 function pickStation(name) {
   settings.station = name;
-  store.set("boardStation", name);
   markBoardStation();
   render();
   document.getElementById("board").scrollIntoView({behavior: "smooth", block: "center"});
 }
 function markBoardStation() {
-  document.querySelectorAll(".label").forEach(t => t.classList.toggle("picked", t.dataset.name === settings.station));
+  document.querySelectorAll(".station").forEach(t => t.classList.toggle("picked", t.dataset.name === settings.station));
   const here = document.getElementById("here");
   if (!here) return;
   here.innerHTML = "";
@@ -358,10 +366,14 @@ function render() {
   if (now - data.statusAt > STALE_SECONDS) { status = null; disruptions = []; }
   if (sim === "closed") { arrivals = []; status = "Service Closed"; }
   if (sim === "stale") { fetchedAt -= 600; error = "TfL not responding"; }
-  if (sim === "disruption") {
+  if (sim === "disruption" || sim === "disruptions") {
     status = "Minor Delays";
     disruptions = [{severity: "Minor Delays", reason: "Minor delays between Camden Town and Kennington via " +
       "Charing Cross due to an earlier signal failure at Euston. Good service on the rest of the line."}];
+    if (sim === "disruptions") disruptions.push(
+      {severity: "Part Closure", reason: "No service between Kennington and Battersea Power Station this weekend " +
+        "due to planned engineering work. Replacement buses operate."},
+      {severity: "Special Service", reason: "Trains are not stopping at Mornington Crescent."});
   }
   const loading = !fetchedAt && !error;
   const elapsed = Math.max(0, Math.min(now - fetchedAt, 90));
@@ -389,11 +401,7 @@ function render() {
     html("small", {}, notice, fetchedAt ? `Last update ${hhmm(fetchedAt)} · retrying` : "Can't reach TfL · retrying");
   }
 
-  const dis = document.getElementById("disruption");
-  const show = night.closed || stale ? [] : disruptions || [];
-  dis.hidden = !show.length;
-  dis.innerHTML = "";
-  show.forEach(d => { const p = html("p", {}, dis); html("b", {}, p, "⚠ " + d.severity); p.append(d.reason || ""); });
+  drawDisruptions(night.closed || stale ? [] : disruptions || []);
 
   let info = night.closed || stale || loading ? "" : `${list.length} trains`;
   if (settings.demo) info += " · demo data";
@@ -402,12 +410,52 @@ function render() {
   document.getElementById("info").textContent = info;
 }
 
+// Several messages share one card, side by side: it moves on to the next by itself,
+// and can be swiped. A single message just sits still.
+let shownDisruptions = "", slideTimer = null;
+function drawDisruptions(list) {
+  const same = JSON.stringify(list);
+  if (same === shownDisruptions) return;   // redrawing would jump back to the first message
+  shownDisruptions = same;
+  clearTimeout(slideTimer);
+  const card = document.getElementById("disruption");
+  card.hidden = !list.length;
+  card.innerHTML = "";
+  const slides = html("div", {class: "slides"}, card);
+  list.forEach(d => { const p = html("p", {}, slides); html("b", {}, p, "⚠ " + d.severity); p.append(d.reason || ""); });
+  if (list.length < 2) return;
+
+  const dots = html("div", {class: "dots", "aria-hidden": "true"}, card);
+  list.forEach(() => html("i", {}, dots));
+  const current = () => Math.round(slides.scrollLeft / (slides.clientWidth || 1));
+  const mark = () => [...dots.children].forEach((dot, i) => dot.classList.toggle("on", i === current()));
+  // Long enough to read each message: at least 6 seconds, more for long ones.
+  const readingTime = () => {
+    const d = list[current()] || list[0];
+    return Math.max(6, 2 + (d.severity + d.reason).length / 15) * 1000;
+  };
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;   // then swipe only
+  const wait = ms => {
+    clearTimeout(slideTimer);
+    if (!still) slideTimer = setTimeout(next, ms);
+  };
+  const next = () => {
+    const to = (current() + 1) % list.length;
+    if (!document.hidden) slides.scrollTo({left: to * slides.clientWidth, behavior: "smooth"});
+    wait(1000 + readingTime());
+  };
+  slides.addEventListener("scroll", () => { mark(); wait(readingTime()); }, {passive: true});
+  slides.addEventListener("touchstart", () => clearTimeout(slideTimer), {passive: true});   // hold to keep reading
+  for (const e of ["touchend", "touchcancel"]) slides.addEventListener(e, () => wait(readingTime()), {passive: true});
+  mark();
+  wait(readingTime());
+}
+
 // ---- Settings -------------------------------------------------------------------
 
 function setupControls() {
   document.getElementById("board-dir").addEventListener("click", () => {
     settings.direction = settings.direction === "north" ? "south" : "north";
-    store.set("boardDirection", settings.direction);
     render();
   });
   const dlg = document.getElementById("settings");
@@ -442,7 +490,17 @@ async function start() {
   refresh(true);
   setInterval(() => refresh(false).catch(() => {}), DRAW_EVERY * 1000);
   // Phones pause pages in the background: catch up as soon as it's opened again.
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(true); });
+  // After a while away, that counts as opening it afresh: go back to the home board.
+  let hiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (hiddenAt && Date.now() - hiddenAt > HOME_AFTER * 1000) {
+      settings.station = HOME_STATION;
+      settings.direction = HOME_DIRECTION;
+      markBoardStation();
+    }
+    refresh(true);
+  });
 }
 start();
 
