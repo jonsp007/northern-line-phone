@@ -27,8 +27,12 @@ main { padding: 10px 10px calc(env(safe-area-inset-bottom) + 16px); max-width: 5
 .notice small { display: block; color: #aab4c3; font-size: 13px; margin-top: 3px; }
 .disruption { border-color: #5a4300; background: #1c1607; font-size: 14px; line-height: 1.35; }
 .disruption b { color: var(--amber); display: block; margin-bottom: 3px; }
-.disruption p { margin: 0 0 6px; }
-.disruption p:last-child { margin: 0; }
+.disruption .slides { display: flex; gap: 0; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.disruption .slides::-webkit-scrollbar { display: none; }
+.disruption p { flex: 0 0 100%; min-width: 0; margin: 0; scroll-snap-align: start; scroll-snap-stop: always; }
+.disruption .dots { display: flex; justify-content: center; gap: 6px; margin-top: 8px; }
+.disruption .dots i { width: 6px; height: 6px; border-radius: 50%; background: #5a4300; }
+.disruption .dots i.on { background: var(--amber); }
 
 .board { background: #000; }
 .board-head { display: flex; justify-content: space-between; align-items: center; color: #fff;
@@ -51,7 +55,11 @@ main { padding: 10px 10px calc(env(safe-area-inset-bottom) + 16px); max-width: 5
 .tick { stroke: var(--ink); stroke-width: 3.5; }
 .ichange { fill: var(--dot); stroke: var(--ink); stroke-width: 2.4; }
 .label { fill: var(--name); font-size: 13px; }
-.label.picked { fill: var(--amber); }
+/* The departure board's station: name in swapped colours, dark on a light box. */
+.home-box { fill: var(--name); display: none; }
+.picked .home-box { display: inline; }
+.picked .label { fill: var(--panel); }
+.picked > g { transform: translateX(var(--nudge)); }
 .tap { fill: transparent; cursor: pointer; }
 .nr { fill: #e21836; }
 .train { transition: transform 5s linear; }
@@ -62,7 +70,7 @@ main { padding: 10px 10px calc(env(safe-area-inset-bottom) + 16px); max-width: 5
 .here { fill: none; stroke: var(--amber); stroke-width: 2; }
 
 .key { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: center; font-size: 14px; }
-.key .dest { white-space: nowrap; }
+.key .dest { white-space: nowrap; font-weight: 700; }
 .key .vias { display: flex; gap: 12px; color: var(--muted); }
 .key .vias span { display: inline-flex; align-items: center; gap: 4px; }
 .key .note { grid-column: 1 / -1; color: var(--muted); font-size: 12px; margin-top: 4px; }
