@@ -6,7 +6,8 @@ const TFL = "https://api.tfl.gov.uk";
 const ARRIVALS_EVERY = 20;   // seconds between asking TfL for trains
 const STATUS_EVERY = 60;     // seconds between asking TfL for line status
 const DRAW_EVERY = 5;        // trains glide between TfL updates
-const STALE_SECONDS = 240;   // hide trains after 4 minutes without fresh data
+const STALE_SECONDS = 240;   // hide trains and line status after 4 minutes without fresh data
+const TFL_TIMEOUT = 15;      // give up on a request after this many seconds
 const BOARD_ROWS = 4;        // trains per board (per platform at Camden, Euston, Kennington)
 const FIRST_TRAIN = "05:30", FIRST_TRAIN_SUNDAY = "07:00";
 
@@ -25,7 +26,8 @@ const sim = settings.demo ? params.get("sim") : null;   // ?sim=closed|stale|dis
 
 let layout = null;
 const stations = {};
-const data = {arrivals: [], fetchedAt: 0, status: null, disruptions: [], error: null};
+// statusAt = when TfL last gave us the line status; statusFailed = the latest try didn't work.
+const data = {arrivals: [], fetchedAt: 0, status: null, disruptions: [], error: null, statusAt: 0, statusFailed: false};
 // Remembered between redraws: typical station-to-station times, and where each
 // train was last drawn so it waits rather than jumping backwards.
 const trainMemory = {};
@@ -302,20 +304,22 @@ const hhmm = sec => new Date(sec * 1000).toLocaleTimeString("en-GB",
 
 async function tfl(path) {
   const url = TFL + path + (settings.key ? "?app_key=" + encodeURIComponent(settings.key) : "");
-  const r = await fetch(url, {cache: "no-store"});
+  // Without a time limit, one request that never finishes would stop all later updates.
+  const r = await fetch(url, {cache: "no-store", signal: AbortSignal.timeout(TFL_TIMEOUT * 1000)});
   if (!r.ok) throw new Error(r.status === 429 ? "TfL is busy (too many requests)" : `TfL error ${r.status}`);
   return r.json();
 }
 
 let nextArrivals = 0, nextStatus = 0, busy = false;
 async function refresh(force) {
-  if (busy || document.hidden) return;
+  if (document.hidden) return;
+  if (busy) return render();
   const now = Date.now() / 1000;
   busy = true;
   try {
     if (settings.demo) {
       data.arrivals = Demo.arrivals(layout, now);
-      data.fetchedAt = now; data.status = "Demo mode"; data.error = null; data.disruptions = [];
+      data.fetchedAt = data.statusAt = now; data.status = "Demo mode"; data.error = null; data.disruptions = [];
     } else {
       if (force || now >= nextArrivals) {
         try {
@@ -330,10 +334,15 @@ async function refresh(force) {
       if (force || now >= nextStatus) {
         try {
           const st = (await tfl("/Line/northern/Status"))[0].lineStatuses;
-          data.status = st[0].statusSeverityDescription;
           data.disruptions = disruptionsFrom(st);
-        } catch (e) {}
-        nextStatus = now + STATUS_EVERY;
+          // TfL can list several statuses at once: a problem outranks Good Service.
+          data.status = data.disruptions.length ? data.disruptions[0].severity : st[0].statusSeverityDescription;
+          data.statusAt = Date.now() / 1000; data.statusFailed = false;
+          nextStatus = now + STATUS_EVERY;
+        } catch (e) {
+          data.statusFailed = true;
+          nextStatus = now + 10;
+        }
       }
     }
   } finally { busy = false; }
@@ -345,6 +354,8 @@ function render() {
   const now = Date.now() / 1000;
   let arrivals = data.arrivals, fetchedAt = data.fetchedAt, status = data.status;
   let disruptions = data.disruptions, error = data.error;
+  // An old "Good Service" is worse than none, so don't keep showing it.
+  if (now - data.statusAt > STALE_SECONDS) { status = null; disruptions = []; }
   if (sim === "closed") { arrivals = []; status = "Service Closed"; }
   if (sim === "stale") { fetchedAt -= 600; error = "TfL not responding"; }
   if (sim === "disruption") {
@@ -364,8 +375,8 @@ function render() {
             {closed: night.closed, firstTrain: night.firstTrain, stale, loading});
 
   const st = document.getElementById("status");
-  st.textContent = loading ? "Loading…" : (status || (error ? "" : "…"));
-  st.classList.toggle("bad", !!status && !/good service|demo/i.test(status));
+  st.textContent = loading ? "Loading…" : (status || (data.statusFailed ? "Status unavailable" : "…"));
+  st.classList.toggle("bad", status ? !/good service|demo/i.test(status) : !loading && data.statusFailed);
 
   const notice = document.getElementById("notice");
   notice.hidden = !(night.closed || stale);
